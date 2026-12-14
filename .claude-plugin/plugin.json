@@ -1,0 +1,10 @@
+{
+  "name": "session-notes",
+  "version": "0.1.0",
+  "description": "A short notepad per session, kept by Claude for you: where you are, what's next, what was decided.",
+  "types": "./types/index.d.ts",
+  "author": {
+    "name": "Zain Sarfraz"
+  },
+  "license": "MIT"
+}

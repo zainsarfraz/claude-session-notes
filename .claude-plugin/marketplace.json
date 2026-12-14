@@ -1,0 +1,13 @@
+{
+  "name": "claude-session-notes",
+  "description": "Session notes for Claude Code: a short notepad per session, kept for you.",
+  "owner": {
+    "name": "Zain Sarfraz"
+  },
+  "plugins": [
+    {
+      "name": "session-notes",
+      "source": "./"
+    }
+  ]
+}
