@@ -17,23 +17,6 @@ export const KINDS: readonly NoteKind[] = [
   'mine',
 ]
 
-export const LABELS: Record<NoteKind, string> = {
-  next: 'Next',
-  reviewer: 'Reviewer asks',
-  decided: 'Decided',
-  to_decide: 'To decide',
-  sure: 'Sure',
-  unsure: 'Not sure',
-  number: 'Numbers',
-  in_scope: 'In scope',
-  out_of_scope: 'Out of scope',
-  dead_end: "Tried, didn't work",
-  answer: 'Answers',
-  term: 'Terms',
-  requirement: 'Requirements',
-  mine: 'Your notes',
-}
-
 /** Kinds that close when finished: a step, a question, a requirement. */
 export const CLOSABLE: ReadonlySet<NoteKind> = new Set([
   'next',
@@ -150,6 +133,22 @@ export function apply(book: Notebook, update: Update, by: NoteBy, at: number): {
   }
 }
 
+/** Open notes the note-taker may rewrite: not yours, not pinned, not done. */
+export function isRewritable(note: Note): boolean {
+  return note.by !== 'you' && !note.isPinned && !note.isDone
+}
+
+/**
+ * Replaces the rewritable notes with a tidied set. Your own, pinned and done
+ * notes stay as they are; only "add" changes are read from the update.
+ */
+export function retidy(book: Notebook, update: Update, at: number): Notebook {
+  const kept = { ...book, notes: book.notes.filter(note => !isRewritable(note)) }
+  const adds = update.changes.filter(change => change.op === 'add')
+
+  return apply(kept, { ...update, changes: adds }, 'agent', at).book
+}
+
 /** Edits a person makes in the pane. */
 export function edit(
   book: Notebook,
@@ -205,8 +204,9 @@ export function forModel(book: Notebook): string {
   for (const note of book.notes) {
     const state = note.isDone ? ' [done]' : ''
     const owner = note.by === 'you' ? ' [written by the person: do not edit]' : ''
+    const pin = note.isPinned ? ' [pinned]' : ''
     const why = note.why ? ` (why: ${note.why})` : ''
-    lines.push(`- ${note.id} ${note.kind}${state}${owner}: ${note.text}${why}`)
+    lines.push(`- ${note.id} ${note.kind}${state}${owner}${pin}: ${note.text}${why}`)
   }
 
   return lines.join('\n')

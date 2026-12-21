@@ -37,6 +37,7 @@ Terms and requirements are noted only when they come up. You can add your own no
 
 - `/notes` opens all your notes. `/notes on` and `/notes off` switch notes for this session.
 - `/notes catch-up` writes a three-line summary for when you come back from a break.
+- `/notes tidy`, or **Tidy** in the pane, rewrites the notes shorter: related notes merged, finished ones dropped. It also runs by itself when the notes pass 15. Your own and pinned notes are kept as they are.
 - `/notes undo` reverts the last automatic update.
 - In the pane, select a note to edit, pin, tick off or delete it. A note you edit becomes yours, and the note-taker leaves it alone.
 

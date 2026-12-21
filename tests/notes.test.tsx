@@ -103,7 +103,7 @@ test('notes start off, and turning on builds notes from the session so far', asy
 
   const pane = await $.ui.mount({ ...PANE, surface: 'desktop', props: paneProps('dock') })
   expect((await pane.find({ type: 'Text', text: 'Checkout bug fixes' }))?.text).toBeDefined()
-  expect((await pane.find({ type: 'Button', text: /Re-run case 7/ }))).toBeDefined()
+  expect((await pane.find({ type: 'Text', text: /Re-run case 7/ }))).toBeDefined()
   await pane.unmount()
 })
 
@@ -131,7 +131,8 @@ test('a note can be ticked off, pinned and edited in the pane', async ($, on) =>
   note = JSON.parse(files.get(FILE)!).notes.find((n: { id: string }) => n.id === id)
   expect(note.isDone).toBe(true)
   expect(await pane.find({ type: 'Button', key: `n-${id}` })).toBeUndefined()
-  await pane.select({ key: 'filter', value: 'done' })
+  await pane.press({ key: 'known' })
+  await pane.press({ key: 'done-shown' })
   expect(await pane.find({ type: 'Button', key: `n-${id}` })).toBeDefined()
 
   await pane.input({ key: 'add', text: 'Ask Jordan about the retry limit' })
@@ -207,6 +208,81 @@ test('the line above the message box turns notes on, then opens them', async ($,
     expect(((await narrow.find({ type: 'Button', key: 'line-open' }))?.text ?? '').length <= 45).toBe(true)
     await narrow.unmount()
   }
+})
+
+test('the pane reads in order: where you are, what needs you, then the rest folded', async ($, on) => {
+  const notes = [
+    ['next', 'Re-run case 7'],
+    ['to_decide', 'Pick option 1, 2 or 3'],
+    ['reviewer', 'Alex asks if the two passes should be separate'],
+    ['unsure', 'Scanned pages may differ'],
+    ['unsure', 'Samples are thin'],
+    ['decided', 'Label every page with a fixed type list'],
+    ['number', 'Issues 15 -> 6 after fix'],
+  ].map(([kind, text], i) => ({ id: `n${i}`, kind, text, by: 'agent', at: i, why: i === 1 ? 'cheapest to run' : undefined }))
+  const files = new Map([[FILE, JSON.stringify({ ...EMPTY, isOn: true, now: 'Test still running.', notes, updatedAt: 1 })]])
+  world(on, files)
+  await $.session.start({ cwd: '/work', surface: 'desktop', isInteractive: true })
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop', props: paneProps('dock') })
+
+  const texts = (await pane.findAll({ type: 'Text' })).map(found => found.text)
+  const at = (pattern: RegExp) => texts.findIndex(text => pattern.test(text))
+  expect(at(/^Where you are$/) < at(/Test still running/)).toBe(true)
+  expect(at(/Test still running/) < at(/^Needs you$/)).toBe(true)
+  expect(at(/^Needs you$/) < at(/Pick option 1, 2 or 3/)).toBe(true)
+
+  // Three needs show, the fourth waits behind "Show 1 more"; the rest is folded.
+  expect(at(/Samples are thin/)).toBe(-1)
+  expect(at(/fixed type list/)).toBe(-1)
+  expect((await pane.find({ type: 'Button', key: 'known' }))?.text).toContain('Good to know (2)')
+  await pane.press({ key: 'needs-all' })
+  await pane.press({ key: 'known' })
+  const opened = (await pane.findAll({ type: 'Text' })).map(found => found.text)
+  expect(opened.some(text => /Samples are thin/.test(text))).toBe(true)
+  expect(opened.some(text => /fixed type list/.test(text))).toBe(true)
+
+  // The coloured cards draw on the other surfaces too, folded parts open.
+  for (const surface of ['terminal', 'vscode', 'mobile'] as const) {
+    const other = await $.ui.mount({ ...PANE, surface, props: paneProps('dock') })
+    expect(await other.find({ type: 'Text', text: /Test still running/ })).toBeDefined()
+    expect(await other.find({ type: 'Text', text: /fixed type list/ })).toBeDefined()
+    await other.unmount()
+  }
+
+  // The reason shows only once the note is opened.
+  expect(opened.some(text => /cheapest to run/.test(text))).toBe(false)
+  await pane.press({ key: 'n-n1' })
+  expect((await pane.find({ type: 'Text', text: /Why: cheapest to run/ }))).toBeDefined()
+  await pane.unmount()
+})
+
+test('Tidy rewrites the open notes but keeps yours, pinned and done ones', async ($, on) => {
+  const notes = [
+    { id: 'a1', kind: 'sure', text: 'Old point one', by: 'agent', at: 1 },
+    { id: 'a2', kind: 'sure', text: 'Old point two, same topic', by: 'history', at: 2 },
+    { id: 'y1', kind: 'mine', text: 'My own note', by: 'you', at: 3 },
+    { id: 'p1', kind: 'decided', text: 'Pinned decision', by: 'agent', at: 4, isPinned: true },
+    { id: 'd1', kind: 'next', text: 'Finished step', by: 'agent', at: 5, isDone: true },
+  ]
+  const files = new Map([[FILE, JSON.stringify({ ...EMPTY, isOn: true, now: 'Old', notes, updatedAt: 1 })]])
+  world(on, files)
+  await $.session.start({ cwd: '/work', surface: 'desktop', isInteractive: true })
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop', props: paneProps('dock') })
+  await pane.press({ key: 'tidy' })
+
+  const saved = JSON.parse(files.get(FILE)!)
+  const texts = saved.notes.map((n: { text: string }) => n.text)
+  expect(texts).toContain('My own note')
+  expect(texts).toContain('Pinned decision')
+  expect(texts).toContain('Finished step')
+  expect(texts.some((t: string) => t.startsWith('Old point'))).toBe(false)
+  expect(texts).toContain('Re-run case 7')
+  expect(saved.now).toBe('Fixing the date fallback; 9 of 15 flags checked.')
+
+  // Undo brings the old notes back.
+  await pane.press({ key: 'undo' })
+  expect(JSON.parse(files.get(FILE)!).notes.map((n: { id: string }) => n.id)).toEqual(['a1', 'a2', 'y1', 'p1', 'd1'])
+  await pane.unmount()
 })
 
 test('notes load back from disk when a session resumes', async ($, on) => {

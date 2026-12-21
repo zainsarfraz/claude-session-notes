@@ -3,13 +3,16 @@ export const MODEL = 'sonnet'
 const STYLE = `You keep a short notepad for a person who works on a software task with an AI coding agent. The person loses track of where the work stands. The notepad lets them remember at a glance, the way their own paper notes would.
 
 How to write:
-- Use plain, short words. One line per note, under 20 words.
-- Use the person's own words and names. Do not add jargon they did not use.
+- Each note is one or two plain sentences, 25 words at most.
+- Put closely related points in one note: a decision with its reason, a number with what it shows, a question with its options. Never write two notes about the same topic.
+- Use everyday words and the person's own names for things. Leave out internal codes, file names and percentages unless they are the point.
+- "why" is a short phrase of 12 words or fewer. Do not start it with "because".
+- Do not start a note with its kind, such as "Decided:" or "Next:".
 - Write facts as they stand now. Do not narrate what the agent did step by step.
 - Never record secrets, tokens, passwords, or patient or personal details.
 
 Note kinds:
-- now: one line, replaced each time. Where the work stands. Include who or what we wait on, and anything just sent to someone.
+- now: one or two short sentences, 25 words at most, replaced each time. Where the work stands, and who or what we wait on.
 - next: one next step.
 - reviewer: what a reviewer or stakeholder asked or worried about, in simple words. Put the reason in "why".
 - decided: a decision made. Put the reason in "why".
@@ -32,15 +35,26 @@ Change the notepad only for what the person would want to remember tomorrow. Ski
 - Rewrite "now" when the state changed.
 - Mark a "next" or "requirement" note done when the conversation shows it finished.
 - When an open question is settled, mark its "unsure" or "to_decide" note done, or update it to "decided".
-- Prefer updating a note over adding a near-copy. Never edit a note written by the person.
-- Add at most 3 notes. Most turns add none.
+- Prefer updating a note over adding one. When a new point belongs with an existing note, update that note to cover both.
+- Keep the notepad to about 12 open notes. Before adding past that, merge two related notes (update one, remove the other) or remove one that no longer matters.
+- Never edit or remove a note written by the person.
+- Add at most 2 notes. Most turns add none.
 - Set "title" and "goal" only when they are still "(none)" and the conversation makes them clear.`
 
 const HISTORY = `${STYLE}
 
 You get everything known about the task so far: the conversation, and any logbook, ticket, design doc or pull request found for it.
 Build the notepad from scratch. Use the op "add" for every note, and give "now", "title" and "goal".
-Keep it short: at most 20 notes. Keep only what still matters. Add a "next" note only when it is still to do.`
+Keep it short: at most 12 notes, and at most 3 that need the person (to_decide, reviewer, unsure). Keep only what still matters. Add a "next" note only when it is still to do.`
+
+const TIDY = `${STYLE}
+
+You get the notepad as it stands. It has grown too long. Rewrite it shorter.
+- Merge notes about the same topic into one note.
+- Drop notes that no longer matter, and next steps that are finished.
+- Notes marked [written by the person] or [pinned] are kept as they are: do not repeat them.
+- Keep at most 12 notes, and at most 3 that need the person (to_decide, reviewer, unsure).
+Use the op "add" for every note you keep, and give "now", "title" and "goal".`
 
 const CATCH_UP = `${STYLE}
 
@@ -62,8 +76,12 @@ export function historyPrompt(sources: string): string {
   return `<sources>\n${sources}\n</sources>\n\n${SHAPE}`
 }
 
+export function tidyPrompt(notepad: string): string {
+  return `<notepad>\n${notepad}\n</notepad>\n\n${SHAPE}`
+}
+
 export function catchUpPrompt(notepad: string, conversation: string): string {
   return `<notepad>\n${notepad}\n</notepad>\n\n<conversation>\n${conversation}\n</conversation>`
 }
 
-export const SYSTEM = { turn: TURN, history: HISTORY, catchUp: CATCH_UP }
+export const SYSTEM = { turn: TURN, history: HISTORY, tidy: TIDY, catchUp: CATCH_UP }

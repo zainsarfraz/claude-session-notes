@@ -40,7 +40,8 @@ export type Notebook = {
   lastAdded?: string
 }
 
-export type Filter = 'all' | 'decisions' | 'questions' | 'done'
+/** Which folded parts of the pane are open. */
+export type PaneView = { isNeedsAll: boolean; isKnownOpen: boolean; isDoneShown: boolean }
 
 declare module 'claude-code' {
   interface PluginState {
@@ -48,7 +49,7 @@ declare module 'claude-code' {
       book: Shaped<Notebook>
       undo: Shaped<Notebook | null>
       status: string
-      filter: Filter
+      view: PaneView
       selected: string
     }
   }

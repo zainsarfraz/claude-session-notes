@@ -1,14 +1,15 @@
-import type { ElementTable, RenderElement } from 'claude-code'
+import type { Color, ElementTable, RenderElement } from 'claude-code'
 
-import type { Filter, Note, NoteKind, Notebook } from '../types'
-import { ago, CLOSABLE, LABELS } from './book'
+import type { Note, NoteKind, Notebook, PaneView } from '../types'
+import { ago, CLOSABLE } from './book'
 
 export type Actions = {
   setOn: (isOn: boolean) => void
   catchUp: () => void
+  tidy: () => void
   undo: () => void
   dismissCatchUp: () => void
-  setFilter: (filter: Filter) => void
+  toggle: (part: keyof PaneView) => void
   select: (id: string) => void
   save: (id: string, text: string) => void
   toggleDone: (note: Note) => void
@@ -20,36 +21,41 @@ export type Actions = {
 export type Props = {
   book: Notebook
   status: string
-  filter: Filter
+  view: PaneView
   selected: string
   hasUndo: boolean
   now: number
 }
 
-/** The order sections show in, after Now and Next. */
-const ORDER: readonly NoteKind[] = [
-  'reviewer',
-  'to_decide',
-  'unsure',
-  'sure',
-  'decided',
-  'number',
-  'in_scope',
-  'out_of_scope',
-  'dead_end',
-  'answer',
-  'term',
-  'requirement',
-  'mine',
+/** A small coloured word in front of a note, saying what kind it is. */
+type Mark = { word: string; color: Color }
+
+/** What waits on the person, most pressing first. */
+const NEEDS: readonly [NoteKind, Mark][] = [
+  ['to_decide', { word: 'Decide', color: 'warning' }],
+  ['reviewer', { word: 'Reviewer', color: 'suggestion' }],
+  ['unsure', { word: 'Not sure', color: 'warning' }],
 ]
 
-const FILTERS: Record<Filter, (note: Note) => boolean> = {
-  all: note => !note.isDone,
-  decisions: note => !note.isDone && (note.kind === 'decided' || note.kind === 'to_decide'),
-  questions: note =>
-    !note.isDone && ['to_decide', 'unsure', 'answer', 'reviewer'].includes(note.kind),
-  done: note => note.isDone === true,
-}
+/** Everything else worth knowing, in the order it is listed. */
+const KNOWN: readonly [NoteKind, Mark][] = [
+  ['decided', { word: 'Decided', color: 'success' }],
+  ['dead_end', { word: "Didn't work", color: 'error' }],
+  ['number', { word: 'Number', color: 'suggestion' }],
+  ['sure', { word: 'Sure', color: 'success' }],
+  ['in_scope', { word: 'In scope', color: 'subtle' }],
+  ['out_of_scope', { word: 'Out of scope', color: 'subtle' }],
+  ['answer', { word: 'Answer', color: 'suggestion' }],
+  ['term', { word: 'Term', color: 'subtle' }],
+  ['requirement', { word: 'Requirement', color: 'subtle' }],
+  ['mine', { word: 'Yours', color: 'claude' }],
+]
+
+const NEXT: Mark = { word: 'Next', color: 'claude' }
+const PINNED: Mark = { word: 'Pinned', color: 'claude' }
+const DONE: Mark = { word: 'Done', color: 'subtle' }
+
+const NEEDS_SHOWN = 3
 
 function openNext(book: Notebook): Note[] {
   return book.notes.filter(note => note.kind === 'next' && !note.isDone)
@@ -146,23 +152,38 @@ export function glance(ui: ElementTable, props: Props, actions: Actions): Render
   )
 }
 
-function row(ui: ElementTable, note: Note, props: Props, actions: Actions): RenderElement {
+/** One note: its full text, and a More button that opens its reason and controls. */
+function row(ui: ElementTable, note: Note, props: Props, actions: Actions, mark?: Mark): RenderElement {
   const { Box, Text, Button, Input } = ui
   const isSelected = props.selected === note.id
-  const mark = note.isDone ? '✓ ' : note.isPinned ? '📌 ' : ''
-  const owner = note.by === 'you' ? ' · you' : note.by === 'history' ? ' · from history' : ''
 
   return (
     <Box key={`row-${note.id}`} flexDirection="column">
-      <Button key={`n-${note.id}`} plain onPress={() => actions.select(isSelected ? '' : note.id)}>
-        {mark}
-        {note.text}
-        {note.why ? <Text dimColor> because {note.why}</Text> : ''}
-        <Text dimColor>{owner}</Text>
-      </Button>
+      <Box flexDirection="row" gap={1} alignItems="flex-start">
+        <Box flexGrow={1} flexShrink={1}>
+          <Text>
+            {mark !== undefined ? (
+              <Text size="caption" weight="semibold" color={mark.color}>
+                {mark.word.toUpperCase()}{'  '}
+              </Text>
+            ) : (
+              ''
+            )}
+            {note.text}
+          </Text>
+        </Box>
+        <Button
+          key={`n-${note.id}`}
+          plain
+          dimColor
+          label={isSelected ? 'Less' : 'More'}
+          onPress={() => actions.select(isSelected ? '' : note.id)}
+        />
+      </Box>
       {isSelected && (
         <Box flexDirection="column" gap="xs" paddingLeft={2}>
-          {note.link && <Text dimColor size="footnote">{note.link}</Text>}
+          {note.why && <Text dimColor>Why: {note.why}</Text>}
+          {note.link && <Text dimColor>{note.link}</Text>}
           <Input
             key={`edit-${note.id}`}
             value={note.text}
@@ -190,33 +211,49 @@ function row(ui: ElementTable, note: Note, props: Props, actions: Actions): Rend
   )
 }
 
-function section(
+/** One group: a rounded box in its colour, with its name on top. */
+function card(
   ui: ElementTable,
-  title: string,
-  notes: readonly Note[],
-  props: Props,
-  actions: Actions,
-): RenderElement | null {
-  const { Box, Text } = ui
-
-  if (notes.length === 0) {
-    return null
-  }
+  key: string,
+  color: Color,
+  top: RenderElement,
+  children: readonly (RenderElement | null | false | undefined)[],
+): RenderElement {
+  const { Box } = ui
 
   return (
-    <Box key={`s-${title}`} flexDirection="column" marginTop={1}>
-      <Text dimColor size="caption">
-        {title}
-      </Text>
-      {notes.map(note => row(ui, note, props, actions))}
+    <Box key={key} flexDirection="column" gap="xs" borderStyle="round" borderColor={color} paddingX={2} paddingY={1}>
+      {top}
+      {children}
     </Box>
   )
 }
 
-/** The full pane beside the chat. */
+/** A group's name and, on the right, how many notes it holds. */
+function title(ui: ElementTable, text: string, color: Color, count?: string): RenderElement {
+  const { Box, Text } = ui
+
+  return (
+    <Box flexDirection="row" justifyContent="space-between" alignItems="center">
+      <Text size="footnote" weight="semibold" color={color}>
+        {text}
+      </Text>
+      {count !== undefined && (
+        <Text size="caption" dimColor>
+          {count}
+        </Text>
+      )}
+    </Box>
+  )
+}
+
+/**
+ * The full pane, in reading order: where you are, what needs you, then the
+ * rest folded under "Good to know".
+ */
 export function full(ui: ElementTable, props: Props, actions: Actions): RenderElement {
-  const { Box, Text, Button, Input, Select } = ui
-  const { book, status, filter, hasUndo, now } = props
+  const { Box, Text, Button, Input } = ui
+  const { book, status, view, hasUndo, now } = props
 
   if (!book.isOn) {
     return (
@@ -231,70 +268,102 @@ export function full(ui: ElementTable, props: Props, actions: Actions): RenderEl
     )
   }
 
-  const visible = book.notes.filter(FILTERS[filter])
-  const pinned = visible.filter(note => note.isPinned)
-  const rest = visible.filter(note => !note.isPinned)
-  const next = filter === 'all' ? rest.filter(note => note.kind === 'next') : []
-  const sections =
-    filter === 'done'
-      ? [section(ui, 'Done', rest, props, actions)]
-      : ORDER.map(kind =>
-          section(
-            ui,
-            LABELS[kind],
-            rest.filter(note => note.kind === kind),
-            props,
-            actions,
-          ),
-        )
+  const open = book.notes.filter(note => !note.isDone)
+  const next = open.filter(note => note.kind === 'next')
+  const pinned = open.filter(note => note.isPinned && note.kind !== 'next')
+  const needs = NEEDS.flatMap(([kind, mark]) =>
+    open.filter(note => note.kind === kind && !note.isPinned).map(note => [note, mark] as const),
+  )
+  const shownNeeds = view.isNeedsAll ? needs : needs.slice(0, NEEDS_SHOWN)
+  const known = KNOWN.flatMap(([kind, mark]) =>
+    open.filter(note => note.kind === kind && !note.isPinned).map(note => [note, mark] as const),
+  )
+  const done = book.notes.filter(note => note.isDone)
 
   return (
-    <Box flexDirection="column" gap="xs">
-      <Text weight="medium">{book.title ?? 'Notes'}</Text>
-      {book.goal && <Text dimColor>Goal: {book.goal}</Text>}
-      <Box flexDirection="row" gap="sm" flexWrap="wrap" alignItems="center">
-        <Button key="catch-up" label="Catch me up" onPress={actions.catchUp} />
-        {hasUndo && <Button key="undo" label="Undo last update" onPress={actions.undo} />}
-        <Button key="off" label="Turn off" onPress={() => actions.setOn(false)} />
-        <Text dimColor size="footnote">
-          {status !== '' ? status : `Updated ${ago(book.updatedAt, now)}`}
+    <Box flexDirection="column" gap="sm">
+      <Box flexDirection="column" gap="xs">
+        <Text size="heading" weight="semibold">
+          {book.title ?? 'Notes'}
         </Text>
-      </Box>
-      {book.catchUp && (
-        <Box flexDirection="column" borderStyle="round" padding={1} marginTop={1}>
-          {book.catchUp.text.split('\n').map(line => (
-            <Text>{line}</Text>
-          ))}
-          <Button key="dismiss-catch-up" plain dimColor label="Dismiss" onPress={actions.dismissCatchUp} />
+        {book.goal && (
+          <Text size="footnote" dimColor>
+            {book.goal}
+          </Text>
+        )}
+        <Box flexDirection="row" gap="sm" alignItems="center">
+          <Button key="catch-up" label="Catch me up" onPress={actions.catchUp} />
+          <Button key="tidy" label="Tidy" onPress={actions.tidy} />
+          <Text size="caption" dimColor>
+            {status !== '' ? status : `Updated ${ago(book.updatedAt, now)}`}
+          </Text>
         </Box>
+      </Box>
+
+      {book.catchUp &&
+        card(ui, 'catch-up-card', 'suggestion', title(ui, 'Catch up', 'suggestion'), [
+          ...book.catchUp.text.split('\n').map(text => <Text>{text}</Text>),
+          <Button key="dismiss-catch-up" plain dimColor label="Dismiss" onPress={actions.dismissCatchUp} />,
+        ])}
+
+      {card(ui, 'where', 'claude', title(ui, 'Where you are', 'claude'), [
+        <Text weight="medium">{book.now ?? 'Nothing noted yet.'}</Text>,
+        ...next.map(note => row(ui, note, props, actions, NEXT)),
+        ...pinned.map(note => row(ui, note, props, actions, PINNED)),
+      ])}
+
+      {needs.length > 0 &&
+        card(ui, 'needs', 'warning', title(ui, 'Needs you', 'warning', String(needs.length)), [
+          ...shownNeeds.map(([note, mark]) => row(ui, note, props, actions, mark)),
+          needs.length > NEEDS_SHOWN && (
+            <Button
+              key="needs-all"
+              plain
+              dimColor
+              label={view.isNeedsAll ? 'Show fewer' : `Show ${needs.length - NEEDS_SHOWN} more`}
+              onPress={() => actions.toggle('isNeedsAll')}
+            />
+          ),
+        ])}
+
+      {card(
+        ui,
+        'known-card',
+        'subtle',
+        <Button key="known" plain onPress={() => actions.toggle('isKnownOpen')}>
+          <Text size="footnote" weight="semibold">
+            {view.isKnownOpen ? '▾' : '▸'} Good to know
+          </Text>
+          <Text size="caption" dimColor>
+            {' '}({known.length})
+          </Text>
+        </Button>,
+        view.isKnownOpen
+          ? [
+              ...known.map(([note, mark]) => row(ui, note, props, actions, mark)),
+              done.length > 0 && (
+                <Button
+                  key="done-shown"
+                  plain
+                  dimColor
+                  label={view.isDoneShown ? 'Hide done' : `Show done (${done.length})`}
+                  onPress={() => actions.toggle('isDoneShown')}
+                />
+              ),
+              ...(view.isDoneShown ? done.map(note => row(ui, note, props, actions, DONE)) : []),
+            ]
+          : [],
       )}
-      <Box flexDirection="column" marginTop={1}>
-        <Text dimColor size="caption">Now</Text>
-        <Text>{book.now ?? 'Nothing noted yet.'}</Text>
-      </Box>
-      {section(ui, 'Pinned', pinned, props, actions)}
-      {section(ui, 'Next', next, props, actions)}
-      <Box marginTop={1}>
-        <Select
-          key="filter"
-          value={filter}
-          options={[
-            { value: 'all', label: 'All open notes' },
-            { value: 'decisions', label: 'Decisions' },
-            { value: 'questions', label: 'Questions' },
-            { value: 'done', label: 'Done' },
-          ]}
-          onSelect={value => actions.setFilter(value as Filter)}
-        />
-      </Box>
-      {sections}
-      <Box marginTop={1}>
-        <Input
-          key="add"
-          placeholder="Add a note in your words"
-          submitLabel="Add"
-          onSubmit={text => actions.add(text)}
-        />
+
+      <Input
+        key="add"
+        placeholder="Add a note in your words"
+        submitLabel="Add"
+        onSubmit={text => actions.add(text)}
+      />
+      <Box flexDirection="row" gap="sm">
+        {hasUndo && <Button key="undo" plain dimColor label="Undo last update" onPress={actions.undo} />}
+        <Button key="off" plain dimColor label="Turn off" onPress={() => actions.setOn(false)} />
       </Box>
     </Box>
   )

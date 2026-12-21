@@ -1,6 +1,6 @@
 {
   "name": "session-notes",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "A short notepad per session, kept by Claude for you: where you are, what's next, what was decided.",
   "types": "./types/index.d.ts",
   "author": {

@@ -1,9 +1,9 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, SessionMessage } from 'claude-code'
 
-import type { Filter, Notebook } from '../types'
-import { addMine, apply, edit, EMPTY, forModel, parseUpdate } from './book'
-import { catchUpPrompt, historyPrompt, MODEL, SYSTEM, turnPrompt } from './rules'
+import type { Notebook, PaneView } from '../types'
+import { addMine, apply, edit, EMPTY, forModel, isRewritable, parseUpdate, retidy } from './book'
+import { catchUpPrompt, historyPrompt, MODEL, SYSTEM, tidyPrompt, turnPrompt } from './rules'
 import { gather, transcript } from './sources'
 import { full, glance, line } from './view'
 import type { Actions } from './view'
@@ -17,7 +17,11 @@ const PANE = 'session-notes'
 const book = atom({ plugin: 'session-notes', key: 'book' } as const, EMPTY, { shape: 'book-1' })
 const undoTo = atom({ plugin: 'session-notes', key: 'undo' } as const, null, { shape: 'undo-1' })
 const status = atom({ plugin: 'session-notes', key: 'status' } as const, '')
-const filter = atom({ plugin: 'session-notes', key: 'filter' } as const, 'all' as Filter)
+const view = atom({ plugin: 'session-notes', key: 'view' } as const, {
+  isNeedsAll: false,
+  isKnownOpen: false,
+  isDoneShown: false,
+} as PaneView)
 const selected = atom({ plugin: 'session-notes', key: 'selected' } as const, '')
 
 /** Whether the log already says the line was drawn. */
@@ -139,6 +143,40 @@ async function noteTurn($: Engine): Promise<void> {
   if (added.length > 0) {
     $.ui.toast(`Noted: ${added.map(note => note.text).join('; ').slice(0, 120)}`)
   }
+  // The note-taker is asked to keep about 12; past this, tidy the lot.
+  if ((await read($, book)).notes.filter(isRewritable).length > TIDY_AFTER) {
+    enqueue($, () => tidy($))
+  }
+}
+
+/** Notes the note-taker may rewrite before the notepad is tidied unasked. */
+const TIDY_AFTER = 15
+
+/** Rewrites the notepad shorter: related notes merged, stale ones dropped. */
+async function tidy($: Engine): Promise<void> {
+  const before = await read($, book)
+
+  if (before.notes.filter(isRewritable).length === 0) {
+    return
+  }
+  await update($, status, () => 'Tidying…')
+  const reply = await ask($, SYSTEM.tidy, tidyPrompt(forModel(before)), 4096)
+  await update($, status, () => '')
+  await debug($, `tidy: model ${reply.isAnswered ? `answered ${reply.text.length} chars` : `failed: ${reply.reason}`}`)
+  const parsed = reply.isAnswered ? parseUpdate(reply.text) : undefined
+
+  // A reply with no notes at all is more likely broken than right: keep the old ones.
+  if (parsed === undefined || !parsed.changes.some(change => change.op === 'add')) {
+    await update($, status, () => "Couldn't tidy: try again later")
+    return
+  }
+  const current = await read($, book)
+  const at = await $.clock.now()
+  await update($, book, () => ({ ...retidy(current, parsed, at), cursor: current.cursor }))
+  await update($, undoTo, () => current)
+  await save($)
+  const count = (await read($, book)).notes.filter(note => !note.isDone).length
+  $.ui.toast(`Notes tidied: ${count} open notes. Undo is at the bottom of your notes.`)
 }
 
 /** Turning on partway: build the notepad from what is already known. */
@@ -217,9 +255,10 @@ function actionsFor($: Engine): Actions {
   return {
     setOn: isOn => void setOn($, isOn),
     catchUp: () => enqueue($, () => catchUp($)),
+    tidy: () => enqueue($, () => tidy($)),
     undo: () => void undo($),
     dismissCatchUp: () => void change($, old => ({ ...old, catchUp: undefined })),
-    setFilter: value => void update($, filter, () => value),
+    toggle: part => void update($, view, old => ({ ...old, [part]: !old[part] })),
     select: id => void update($, selected, () => id),
     save: (id, text) => {
       void change($, old => edit(old, id, { text }))
@@ -264,7 +303,7 @@ async function writeDebug($: Engine, line: string): Promise<void> {
   await $.fs.write(path, lines.join('\n'))
 }
 
-const HELP = 'Usage: /notes [on | off | catch-up | undo]. With nothing, opens all your notes.'
+const HELP = 'Usage: /notes [on | off | catch-up | tidy | undo]. With nothing, opens all your notes.'
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
@@ -278,8 +317,8 @@ export const register: Register = on => {
     }
     await $.command.register({
       name: 'notes',
-      description: 'Session notes: on, off, catch-up, undo, or open them all',
-      argumentHint: '[on|off|catch-up|undo]',
+      description: 'Session notes: on, off, catch-up, tidy, undo, or open them all',
+      argumentHint: '[on|off|catch-up|tidy|undo]',
     })
 
     // A pane an earlier version left open starts closed: the line opens it.
@@ -312,6 +351,11 @@ export const register: Register = on => {
       enqueue($, () => catchUp($))
 
       return { text: 'Writing a catch-up. Open your notes to read it.' }
+    }
+    if (arg === 'tidy') {
+      enqueue($, () => tidy($))
+
+      return { text: 'Tidying your notes. Undo is at the bottom of your notes.' }
     }
     if (arg === 'undo') {
       await undo($)
@@ -347,7 +391,7 @@ export const register: Register = on => {
     const props = {
       book: await read($, book),
       status: await read($, status),
-      filter: await read($, filter),
+      view: await read($, view),
       selected: await read($, selected),
       hasUndo: (await read($, undoTo)) !== null,
       now: await $.clock.now(),
